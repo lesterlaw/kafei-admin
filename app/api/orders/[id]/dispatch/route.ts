@@ -135,6 +135,7 @@ export async function GET(
       order: refreshed,
       queue,
       activationError,
+      pauseNotice,
     } = await refreshOrderQueueState(adminClient, machineOrder)
 
     const { data: fullOrder } = await adminClient
@@ -231,7 +232,7 @@ export async function GET(
       dispatch,
       queue,
       environment: currentEnvironment,
-      message: activationError,
+      message: activationError || pauseNotice,
     })
   } catch (error: unknown) {
     return createApiError(getErrorMessage(error), 500)

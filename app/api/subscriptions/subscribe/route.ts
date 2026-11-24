@@ -9,6 +9,7 @@ import {
   paymentIntentIdFromClientSecret,
 } from '@/lib/stripe/subscriptions'
 import { ensureWallet } from '@/lib/product-logic'
+import { maintenanceBlockMessage } from '@/lib/maintenance'
 
 /** Start a recurring Stripe subscription for the Monthly or Annual plan. */
 export async function POST(request: NextRequest) {
@@ -22,6 +23,11 @@ export async function POST(request: NextRequest) {
 
     if (!tier_id) {
       return createApiError('Tier ID is required', 400)
+    }
+
+    const maintenance = await maintenanceBlockMessage()
+    if (maintenance) {
+      return createApiError(maintenance, 503, 'MAINTENANCE')
     }
 
     const adminClient = createAdminClient()

@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server'
 import { z } from 'zod'
 import { createApiResponse, createApiError, authenticateRequest } from '@/lib/api/middleware'
 import { getActiveStripe } from '@/lib/stripe/server'
+import { maintenanceBlockMessage } from '@/lib/maintenance'
 
 const schema = z.object({
   amount: z.number().positive(),
@@ -25,6 +26,12 @@ export async function POST(request: NextRequest) {
     const parsed = schema.safeParse(body)
     if (!parsed.success) {
       return createApiError('Invalid payment payload', 400)
+    }
+
+    // Refuse before charging: an order placed during maintenance could not be made
+    const maintenance = await maintenanceBlockMessage()
+    if (maintenance) {
+      return createApiError(maintenance, 503, 'MAINTENANCE')
     }
 
     const { amount, currency, order_metadata } = parsed.data

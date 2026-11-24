@@ -181,12 +181,14 @@ export async function findLatteArtItemCode(
   if (!current) return null
   if (supportsArt(current)) return current.itemCode
 
-  const twin = items.find(
+  const twins = items.filter(
     (item) =>
-      !item.outOfStock &&
-      supportsArt(item) &&
-      baseName(item.display) === baseName(current.display)
+      supportsArt(item) && baseName(item.display) === baseName(current.display)
   )
+  // Stock flags are only as fresh as the last menu sync (they once sat stale
+  // for weeks), so a twin marked out of stock still beats sending the plain
+  // item: that one cannot print and puts a lid on the art (SLP-1858).
+  const twin = twins.find((item) => !item.outOfStock) ?? twins[0]
   return twin?.itemCode ?? null
 }
 

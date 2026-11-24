@@ -17,6 +17,7 @@ import {
   type MachineOrderRow,
 } from '@/lib/cofeplus/queue'
 import type { PairedKiosk } from '@/lib/kiosk/device'
+import { getQueuePause } from '@/lib/cofeplus/pause'
 
 const ORDER_SCAN_SELECT =
   'id, status, pickup_code, cofeplus_dispatch_id, cofeplus_pod_id, cofeplus_environment, machine_activated_at, scan_expires_at, missed_scans, created_at, order_number, user_id, kiosk_id, delivery_port, redemption_id'
@@ -279,6 +280,19 @@ export async function scanPickupAtKiosk(
       ok: false,
       error: 'This QR belongs to another machine',
       status: 409,
+    }
+  }
+
+  // Paused queue (machine fault or maintenance): hold the scan, keep the QR valid
+  if (order.status === 'pending' || order.status === 'queued') {
+    const pause = await getQueuePause(
+      adminClient,
+      order.cofeplus_pod_id?.trim(),
+      order.cofeplus_environment === 'live' ? 'live' : 'test'
+    )
+    if (pause.paused) {
+      console.log(`[kiosk] scan held order=${order.id}: queue paused (${pause.reason})`)
+      return { ok: false, error: pause.kioskMessage, status: 503 }
     }
   }
 

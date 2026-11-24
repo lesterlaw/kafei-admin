@@ -75,7 +75,7 @@ export function CreateBannerForm() {
         />
         <p className="text-xs text-muted-foreground">
           To open an app screen, use kafeiapp://manage-subscription (your subscription plan),
-          kafeiapp://plans (choose a plan), kafeiapp://rewards or kafeiapp://beans. Leave empty to open drink ordering.
+          kafeiapp://plans (choose a plan), kafeiapp://rewards, kafeiapp://beans, or kafeiapp://select-kiosk (choose a location to order). Leave empty to open drink ordering too.
         </p>
       </div>
       <div className="space-y-2">

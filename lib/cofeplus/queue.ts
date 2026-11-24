@@ -4,7 +4,6 @@ import {
   createPickupDispatch,
   dispatchLockIdForOrder,
   fetchDispatchSnapshot,
-  fetchPodAvailability,
   isInFlightDispatchLock,
   isLocalDispatchId,
   isSimulatedDispatchId,
@@ -30,6 +29,7 @@ import {
 } from '@/lib/cofeplus/product-map'
 import { resolveCofeplusEnvironment } from '@/lib/cofeplus/proxy'
 import { findLatteArtItemCode } from '@/lib/cofeplus/sync'
+import { getQueuePause } from '@/lib/cofeplus/pause'
 import {
   dispenseSecondsForEnvironment,
   formatWaitLabel,
@@ -59,6 +59,10 @@ export const MAX_MISSED_SCANS = 1
 
 /** Default QR scan window. Admin can change it under Product Logic. */
 export const DEFAULT_SCAN_WINDOW_SECONDS = 150
+
+/** CofePlus lid choice: lid0 is "No plastic lid needed", lid1 is covered */
+const LID_GROUP = 'lid'
+const NO_LID_FLAG = 'lid0'
 
 /** Days a missed-pickup replacement coupon stays valid */
 const MISSED_PICKUP_COUPON_DAYS = 30
@@ -637,6 +641,12 @@ async function loadOrderItemForDispatch(
   ) {
     modifierPreferences[LATTE_ART_GROUP] = latteArtFlag
     modifierPreferences[LATTE_ART_LOCATOR_CHOICE] = latteArtLocator
+  }
+
+  // Art sits on the foam, so a latte art cup always goes out without a lid
+  // (SLP-1858). Items with no lid choice (hand art) simply ignore this.
+  if (handArt || modifierPreferences[LATTE_ART_GROUP]) {
+    modifierPreferences[LID_GROUP] = NO_LID_FLAG
   }
 
   if (!itemCode && product?.name) {
@@ -1293,12 +1303,12 @@ export async function tryActivateNextQueuedOrder(
     return { order: null }
   }
 
-  const podHealth = await fetchPodAvailability(podId, environment)
-  if (!podHealth.available) {
+  const pause = await getQueuePause(adminClient, podId, environment)
+  if (pause.paused) {
     console.log(
-      `[queue] skip activate pod=${podId}: machine not free (${podHealth.status})`
+      `[queue] skip activate pod=${podId}: queue paused (${pause.reason}: ${pause.status})`
     )
-    return { order: null, error: `Machine not available (${podHealth.status})` }
+    return { order: null, error: pause.queuedMessage }
   }
 
   const { data: nextQueued, error } = await adminClient
@@ -1512,6 +1522,17 @@ async function maybeExpireMissedScan(
     return order
   }
 
+  // Paused queue (machine fault or maintenance): the QR stays valid and its
+  // window is held full, so it restarts in full once the machine is back.
+  const pause = await getQueuePause(
+    adminClient,
+    order.cofeplus_pod_id?.trim(),
+    asEnvironment(order.cofeplus_environment)
+  )
+  if (pause.paused) {
+    return holdScanWindow(adminClient, order)
+  }
+
   const expiresAt = order.scan_expires_at
     ? new Date(order.scan_expires_at).getTime()
     : null
@@ -1596,6 +1617,28 @@ async function maybeExpireMissedScan(
     .maybeSingle()
 
   return (bumped as MachineOrderRow) || order
+}
+
+/** Keep a paused order's scan window full instead of letting it run out. */
+async function holdScanWindow(
+  adminClient: SupabaseClient,
+  order: MachineOrderRow
+): Promise<MachineOrderRow> {
+  const heldUntil = await scanExpiryIso(adminClient)
+  if (
+    order.scan_expires_at &&
+    new Date(order.scan_expires_at).getTime() >= new Date(heldUntil).getTime() - 5_000
+  ) {
+    return order
+  }
+  const { data: held } = await adminClient
+    .from('orders')
+    .update({ scan_expires_at: heldUntil })
+    .eq('id', order.id)
+    .eq('status', 'pending')
+    .select(ORDER_SELECT)
+    .maybeSingle()
+  return (held as MachineOrderRow) || order
 }
 
 /** One free drink coupon per missed order, so the customer can order the same drink again. */
@@ -1762,6 +1805,8 @@ export async function refreshOrderQueueState(
   order: MachineOrderRow
   queue: QueueSnapshot
   activationError?: string
+  /** Shown while the queue is paused and this order holds an unscanned QR */
+  pauseNotice?: string
 }> {
   const podId = order.cofeplus_pod_id?.trim()
   const environment = asEnvironment(order.cofeplus_environment)
@@ -1852,6 +1897,12 @@ export async function refreshOrderQueueState(
     }
   }
 
+  let pauseNotice: string | undefined
+  if (current.status === 'pending' && current.pickup_code) {
+    const pause = await getQueuePause(adminClient, podId, environment)
+    if (pause.paused) pauseNotice = pause.scanMessage
+  }
+
   const queue = await getQueueSnapshot(adminClient, current)
   if (current.pickup_code && current.status !== 'queued') {
     queue.isYourTurn = ['pending', 'brewing', 'ready'].includes(current.status)
@@ -1861,5 +1912,5 @@ export async function refreshOrderQueueState(
     }
   }
 
-  return { order: current, queue, activationError }
+  return { order: current, queue, activationError, pauseNotice }
 }

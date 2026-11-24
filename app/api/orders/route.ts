@@ -36,6 +36,7 @@ import {
   type HandLatteArtDesign,
   type LatteArtFlag,
 } from '@/lib/cofeplus/latte-art-contract'
+import { maintenanceBlockMessage, ORDER_GRACE_MS } from '@/lib/maintenance'
 
 export const maxDuration = 25
 
@@ -124,6 +125,11 @@ export async function POST(request: NextRequest) {
     }
 
     console.log('Creating order for user:', user.id)
+
+    const maintenance = await maintenanceBlockMessage(undefined, { graceMs: ORDER_GRACE_MS })
+    if (maintenance) {
+      return createApiError(maintenance, 503, 'MAINTENANCE')
+    }
 
     const requestBody = await request.json()
     const validationResult = createOrderSchema.safeParse(requestBody)
