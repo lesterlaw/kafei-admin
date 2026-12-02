@@ -60,6 +60,16 @@ export const MAX_MISSED_SCANS = 1
 /** Default QR scan window. Admin can change it under Product Logic. */
 export const DEFAULT_SCAN_WINDOW_SECONDS = 150
 
+/**
+ * Longest a waiting QR's scan window stays held for another customer's drink
+ * that is still brewing, so a brew status that never updates cannot hold the
+ * window (and the machine slot) forever.
+ */
+const BREW_HOLD_MAX_SECONDS = 300
+
+/** Shortest "drink ahead is almost done" estimate shown while a window is held */
+const BREW_HOLD_MIN_ESTIMATE_SECONDS = 30
+
 /** CofePlus lid choice: lid0 is "No plastic lid needed", lid1 is covered */
 const LID_GROUP = 'lid'
 const NO_LID_FLAG = 'lid0'
@@ -107,6 +117,11 @@ export interface QueueSnapshot {
   estimatedWaitLabel: string
   /** Seconds used per drink for this environment */
   secondsPerDrink: number
+  /**
+   * The QR is ready but its scan timer is held full while the machine brews
+   * the drink ahead; estimatedWait* is then the time until that drink is done.
+   */
+  scanTimerHeld?: boolean
 }
 
 function asEnvironment(value: string | null | undefined): CofeplusEnvironment {
@@ -1533,6 +1548,12 @@ async function maybeExpireMissedScan(
     return holdScanWindow(adminClient, order)
   }
 
+  // Waiting for the drink ahead is not scan time: hold the window full until
+  // the machine has finished brewing it.
+  if (await findBrewingAhead(adminClient, order)) {
+    return holdScanWindow(adminClient, order, BREW_HOLD_TOLERANCE_MS)
+  }
+
   const expiresAt = order.scan_expires_at
     ? new Date(order.scan_expires_at).getTime()
     : null
@@ -1619,15 +1640,49 @@ async function maybeExpireMissedScan(
   return (bumped as MachineOrderRow) || order
 }
 
-/** Keep a paused order's scan window full instead of letting it run out. */
-async function holdScanWindow(
+/** Rewrite a held window only once it has slipped this far below full */
+const BREW_HOLD_TOLERANCE_MS = 2_000
+
+/**
+ * Another customer's drink the machine is brewing on this pod, while this
+ * order's QR waits unscanned with time left. Its scan window is held full
+ * until that drink is done (or BREW_HOLD_MAX_SECONDS pass).
+ */
+async function findBrewingAhead(
   adminClient: SupabaseClient,
   order: MachineOrderRow
+): Promise<MachineOrderRow | null> {
+  if (order.status !== 'pending' || !order.pickup_code) return null
+  // A window that already ran out expires as before, it is never revived
+  if (remainingSecondsUntil(order.scan_expires_at) <= 0) return null
+  const podId = order.cofeplus_pod_id?.trim()
+  if (!podId) return null
+  const busy = await findBusyMachineOrders(
+    adminClient,
+    podId,
+    asEnvironment(order.cofeplus_environment)
+  )
+  return (
+    busy.find(
+      (row) =>
+        row.id !== order.id &&
+        row.status === 'brewing' &&
+        elapsedSecondsSince(row.machine_activated_at) < BREW_HOLD_MAX_SECONDS
+    ) || null
+  )
+}
+
+/** Keep a paused (or waiting-for-the-machine) scan window full instead of letting it run out. */
+async function holdScanWindow(
+  adminClient: SupabaseClient,
+  order: MachineOrderRow,
+  toleranceMs = 5_000
 ): Promise<MachineOrderRow> {
   const heldUntil = await scanExpiryIso(adminClient)
   if (
     order.scan_expires_at &&
-    new Date(order.scan_expires_at).getTime() >= new Date(heldUntil).getTime() - 5_000
+    new Date(order.scan_expires_at).getTime() >=
+      new Date(heldUntil).getTime() - toleranceMs
   ) {
     return order
   }
@@ -1898,9 +1953,17 @@ export async function refreshOrderQueueState(
   }
 
   let pauseNotice: string | undefined
+  let brewingAhead: MachineOrderRow | null = null
   if (current.status === 'pending' && current.pickup_code) {
     const pause = await getQueuePause(adminClient, podId, environment)
     if (pause.paused) pauseNotice = pause.scanMessage
+
+    // The customer's own poll keeps the window held while the drink ahead
+    // brews, so their app shows a full 2:30 that only starts once it is done.
+    brewingAhead = await findBrewingAhead(adminClient, current)
+    if (brewingAhead) {
+      current = await holdScanWindow(adminClient, current, BREW_HOLD_TOLERANCE_MS)
+    }
   }
 
   const queue = await getQueueSnapshot(adminClient, current)
@@ -1910,6 +1973,15 @@ export async function refreshOrderQueueState(
       queue.position = 0
       queue.aheadCount = 0
     }
+  }
+  if (brewingAhead && current.status === 'pending') {
+    const brewLeft = Math.max(
+      BREW_HOLD_MIN_ESTIMATE_SECONDS,
+      queue.secondsPerDrink - elapsedSecondsSince(brewingAhead.machine_activated_at)
+    )
+    queue.scanTimerHeld = true
+    queue.estimatedWaitSeconds = brewLeft
+    queue.estimatedWaitLabel = formatWaitLabel(brewLeft)
   }
 
   return { order: current, queue, activationError, pauseNotice }

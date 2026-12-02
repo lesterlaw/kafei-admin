@@ -5,7 +5,7 @@ import { createPromoCode } from '@/app/actions/promo-codes'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Textarea } from '@/components/ui/textarea'
+import { UserMultiSelect } from '@/components/user-multi-select'
 import {
   Select,
   SelectContent,
@@ -20,6 +20,17 @@ export function CreatePromoCodeForm() {
   const [type, setType] = useState<string>('percent')
   const [appliesToAll, setAppliesToAll] = useState<string>('true')
   const [isActive, setIsActive] = useState<string>('true')
+
+  // Checked before the action runs: a form action that returns early still
+  // resets every field the admin typed (React 19).
+  const requirePickedUsers = (event: React.FormEvent<HTMLFormElement>) => {
+    const picked = new FormData(event.currentTarget).get('user_ids')
+    if (appliesToAll === 'false' && !String(picked || '').trim()) {
+      event.preventDefault()
+      setError('Pick at least one user, or set Applies To to All Users.')
+      event.currentTarget.scrollTo({ top: 0, behavior: 'smooth' })
+    }
+  }
 
   const handleSubmit = async (formData: FormData) => {
     setIsLoading(true)
@@ -39,7 +50,11 @@ export function CreatePromoCodeForm() {
   }
 
   return (
-    <form action={handleSubmit} className="max-h-[70vh] space-y-4 overflow-y-auto pr-1">
+    <form
+      action={handleSubmit}
+      onSubmit={requirePickedUsers}
+      className="max-h-[70vh] space-y-4 overflow-y-auto pr-1"
+    >
       {error && (
         <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive">
           {error}
@@ -209,14 +224,8 @@ export function CreatePromoCodeForm() {
       </div>
       {appliesToAll === 'false' && (
         <div className="space-y-2">
-          <Label htmlFor="user_ids">User IDs</Label>
-          <Textarea
-            id="user_ids"
-            name="user_ids"
-            rows={3}
-            placeholder="Comma-separated user UUIDs"
-            disabled={isLoading}
-          />
+          <Label htmlFor="user_ids">Users</Label>
+          <UserMultiSelect id="user_ids" name="user_ids" disabled={isLoading} />
         </div>
       )}
       <div className="space-y-2">
